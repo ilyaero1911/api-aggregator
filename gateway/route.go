@@ -38,7 +38,7 @@ func SplitVariant(model string) (base, variant string) {
 }
 
 func Filter(list []routing.Endpoint, need Need) []routing.Endpoint {
-	var out []routing.Endpoint
+	out := make([]routing.Endpoint, 0, len(list))
 	for _, e := range list {
 		if e.Disabled {
 			continue

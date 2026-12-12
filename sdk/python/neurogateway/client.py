@@ -11,7 +11,8 @@ class Client:
 
     def chat_payload(self, model: str, messages: list, **extra) -> dict:
         body = {"model": model, "messages": messages}
-        for key in ("provider", "models", "preset", "temperature"):
+        for key in ("provider", "models", "preset", "temperature", "tools", "tool_choice",
+                    "parallel_tool_calls", "stream", "stream_options", "max_tokens"):
             if key in extra:
                 body[key] = extra[key]
         return body

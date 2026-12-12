@@ -30,6 +30,10 @@ curl -H "Authorization: Bearer $KEY" "$BASE/v1/models/gpt/endpoints"
 
 Без стрима возвращает один JSON. `stream: true` отдаёт SSE и завершает строкой `data: [DONE]`.
 
+Tool calling принимает `tools`, `tool_choice` (`auto`, `none`, `required` или именованную функцию), `parallel_tool_calls` и историю `assistant.tool_calls` / `role: tool`. Аргументы возвращаются строкой JSON; результаты инструмента передаются с исходным `tool_call_id`. Для SSE индексы `delta.tool_calls[].index` сохраняются между фрагментами, финальный `finish_reason` — `tool_calls`. `stream_options.include_usage` включает последний chunk с usage.
+
+Нужны настроенный `Service.Chat` и эндпоинт с `Tools: true`. [Настройка, ограничения провайдеров и проверки клиентов](../zadachi/ID24_API-58.md).
+
 Повтор с тем же `Idempotency-Key` не вызывает провайдера второй раз. Параллельный повтор, пока первый ещё идёт, получает 409.
 
 `model` может быть `@preset/имя` или `auto`. Суффиксы `:free`, `:nitro`, `:floor`, `:online`, `:thinking` меняют выбор эндпоинта. Объект `provider` принимает order, only, ignore, allow_fallbacks, sort, max_price, data_collection, require_parameters, quantizations.
