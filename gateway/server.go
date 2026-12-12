@@ -162,25 +162,28 @@ type Service struct {
 	Hold        int64
 	CallTimeout time.Duration
 	Mock        Mock
-	BodyLimit   int64
-	Now         func() time.Time
-	Vault       *Vault
-	Limiter     *Limiter
-	Fair        *Fair
-	Free        *FreeQuota
-	Tiers       map[string]Tier
-	Flags       *Flags
-	Presets     *Presets
-	Catalog     *Catalog
-	Idem        *Idem
-	Cache       *ResponseCache
-	Gens        *Generations
-	Abuse       *Abuse
-	Policies    map[string]OrgPolicy
-	Moderator   func(string) (bool, string)
-	StreamMock  func(ctx context.Context, model string, emit func(string) error) (adapters.Reply, error)
-	Deadlines   map[string]ModelDeadline
-	requests    atomic.Int64
+	// Chat receives the complete canonical request; unlike legacy Mock it can
+	// translate tool definitions/history and stream argument deltas.
+	Chat       func(context.Context, routing.Endpoint, adapters.ChatRequest, func(adapters.ChatDelta) error) (adapters.Reply, error)
+	BodyLimit  int64
+	Now        func() time.Time
+	Vault      *Vault
+	Limiter    *Limiter
+	Fair       *Fair
+	Free       *FreeQuota
+	Tiers      map[string]Tier
+	Flags      *Flags
+	Presets    *Presets
+	Catalog    *Catalog
+	Idem       *Idem
+	Cache      *ResponseCache
+	Gens       *Generations
+	Abuse      *Abuse
+	Policies   map[string]OrgPolicy
+	Moderator  func(string) (bool, string)
+	StreamMock func(ctx context.Context, model string, emit func(string) error) (adapters.Reply, error)
+	Deadlines  map[string]ModelDeadline
+	requests   atomic.Int64
 }
 
 // ModelDeadline — таймауты одной модели.
@@ -278,40 +281,55 @@ func (s *Service) metrics(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, "gateway_catalog_version "+strconv.Itoa(version)+"\n")
 }
 
-type chatMessage struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
-}
+type chatMessage = adapters.Message
 
 type chatRequest struct {
-	Model       string          `json:"model"`
-	Messages    []chatMessage   `json:"messages"`
-	Preset      string          `json:"preset"`
-	Stream      bool            `json:"stream"`
-	Temperature *float64        `json:"temperature"`
-	Cache       bool            `json:"cache"`
-	Tools       json.RawMessage `json:"tools"`
-	Models      []string        `json:"models"`
-	Provider    *Prefs          `json:"provider"`
-	StreamUsage bool            `json:"-"`
+	Model             string          `json:"model"`
+	Messages          []chatMessage   `json:"messages"`
+	Preset            string          `json:"preset"`
+	Stream            bool            `json:"stream"`
+	Temperature       *float64        `json:"temperature"`
+	Cache             bool            `json:"cache"`
+	Tools             []adapters.Tool `json:"tools"`
+	ToolChoice        json.RawMessage `json:"tool_choice"`
+	ParallelToolCalls *bool           `json:"parallel_tool_calls"`
+	MaxTokens         int             `json:"max_tokens"`
+	StreamOptions     struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
+	Models      []string `json:"models"`
+	Provider    *Prefs   `json:"provider"`
+	StreamUsage bool     `json:"-"`
 }
 
 type chatResponse struct {
-	ID       string `json:"id"`
-	Model    string `json:"model"`
-	Provider string `json:"provider"`
-	Choices  []struct {
-		Message struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-	Usage struct {
+	ID       string       `json:"id"`
+	Object   string       `json:"object"`
+	Created  int64        `json:"created"`
+	Model    string       `json:"model"`
+	Provider string       `json:"provider"`
+	Choices  []chatChoice `json:"choices"`
+	Usage    struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
 		CachedTokens     int64 `json:"cached_tokens"`
 		ReasoningTokens  int64 `json:"reasoning_tokens"`
+		TotalTokens      int64 `json:"total_tokens"`
 	} `json:"usage"`
+}
+
+type chatChoice struct {
+	Index        int    `json:"index"`
+	FinishReason string `json:"finish_reason"`
+	Message      struct {
+		Role      string              `json:"role"`
+		Content   any                 `json:"content"`
+		ToolCalls []adapters.ToolCall `json:"tool_calls,omitempty"`
+	} `json:"message"`
+}
+
+func (body chatRequest) canonical() adapters.ChatRequest {
+	return adapters.ChatRequest{Model: body.Model, Messages: body.Messages, Tools: body.Tools, ToolChoice: body.ToolChoice, ParallelToolCalls: body.ParallelToolCalls, Temperature: body.Temperature, MaxTokens: body.MaxTokens, Stream: body.Stream}
 }
 
 func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
@@ -330,12 +348,27 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, apierr.New(apierr.InvalidRequest, "нужны model и messages").WithParam("model"))
 		return
 	}
+	if err := body.canonical().Validate(); err != nil {
+		writeErr(w, apierr.As(err))
+		return
+	}
 	if stop := s.guardChat(w, r, key, &body); stop {
 		return
 	}
 	if s.Fair != nil {
 		defer s.Fair.Release(key.Account)
 	}
+	if body.canonical().NeedsTools() {
+		if s.Routes != nil && s.Routes.Has(body.Model) && len(s.picked(body.Model, body, r.Header.Get("X-Model-Variant"))) == 0 {
+			writeErr(w, apierr.New(apierr.InvalidRequest, "у модели нет подходящего эндпоинта с поддержкой tools").WithParam("tools"))
+			return
+		}
+		if s.Chat == nil {
+			writeErr(w, apierr.New(apierr.NoAvailableProvider, "адаптер tool calling не настроен"))
+			return
+		}
+	}
+	cacheable := !body.Stream && !body.canonical().NeedsTools() && (body.Cache || (body.Temperature != nil && *body.Temperature == 0))
 	gen := r.Header.Get("X-Generation-Id")
 	if gen == "" {
 		gen = randID()
@@ -359,7 +392,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	if s.Cache != nil && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
+	if s.Cache != nil && cacheable {
 		cacheKey := CacheKey(key.Account, body.Model, 0, messageText(body.Messages))
 		if hit, ok := s.Cache.Get(cacheKey, s.now()); ok {
 			_ = s.Ledger.Authorize(key.Account, gen, body.Model, 1, s.now())
@@ -392,7 +425,11 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Stream {
-		s.stream(w, r, key, body, gen, hold)
+		if s.Chat != nil {
+			s.streamChat(w, r, key, body, gen, hold)
+		} else {
+			s.stream(w, r, key, body, gen, hold)
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.deadline(body.Model).Max)
@@ -402,6 +439,13 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	var trace []routing.Attempt
 	reply, endpoint, callErr := s.Router.Model(ctx, body.Model, func(ctx context.Context, e routing.Endpoint) (adapters.Reply, error) {
+		if s.Chat != nil {
+			reply, err := s.Chat(ctx, e, body.canonical(), nil)
+			if err == nil {
+				err = body.canonical().ValidateReply(reply)
+			}
+			return reply, err
+		}
 		if s.Mock == nil {
 			return adapters.Reply{}, apierr.New(apierr.NoAvailableProvider, "")
 		}
@@ -418,21 +462,28 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	var out chatResponse
 	out.ID = gen
+	out.Object = "chat.completion"
+	out.Created = s.now().Unix()
 	out.Model = body.Model
 	out.Provider = endpoint.Provider
-	out.Choices = []struct {
-		Message struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"message"`
-	}{{Message: struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	}{Role: "assistant", Content: reply.Text}}}
+	finish := reply.Finish
+	if finish == "" {
+		finish = "stop"
+	}
+	if len(reply.ToolCalls) > 0 {
+		finish = "tool_calls"
+	}
+	out.Choices = []chatChoice{{Index: 0, FinishReason: finish}}
+	out.Choices[0].Message.Role = "assistant"
+	if reply.Text != "" || len(reply.ToolCalls) == 0 {
+		out.Choices[0].Message.Content = reply.Text
+	}
+	out.Choices[0].Message.ToolCalls = reply.ToolCalls
 	out.Usage.PromptTokens = reply.Usage.Input
 	out.Usage.CompletionTokens = reply.Usage.Output
 	out.Usage.CachedTokens = reply.Usage.CacheRead
 	out.Usage.ReasoningTokens = reply.Usage.Reasoning
+	out.Usage.TotalTokens = reply.Usage.Input + reply.Usage.Output
 	w.Header().Set("X-Generation-Id", gen)
 	if len(trace) > 0 {
 		w.Header().Set("X-Routing-Provider", endpoint.Provider)
@@ -444,7 +495,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
 		idemKey = ""
 	}
-	if s.Cache != nil && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
+	if s.Cache != nil && cacheable {
 		s.Cache.Put(CacheKey(key.Account, body.Model, 0, messageText(body.Messages)), raw, time.Hour, s.now())
 	}
 	w.Header().Set("Content-Type", "application/json")

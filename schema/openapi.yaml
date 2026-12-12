@@ -3,7 +3,7 @@ info:
   title: NeuroGateway slice
   version: 0.5.0
   description: |
-    Один метод Release 0.5. Стриминг и эквайринг в этот файл не входят.
+    Chat Completions с tool calling и SSE при настроенном адаптере Service.Chat.
     Fallback: параметр models и поле model ответа (фактическая модель, по ней идёт списание).
 paths:
   /v1/chat/completions:
@@ -40,6 +40,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChatCompletionResponse'
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE chat.completion.chunk, delta.tool_calls с индексами, finish_reason и [DONE]
         '400':
           description: invalid_request
           content:
@@ -228,19 +232,108 @@ components:
           minItems: 1
           items:
             type: object
-            required: [role, content]
+            required: [role]
+            anyOf:
+              - required: [content]
+              - required: [tool_calls]
             properties:
               role:
                 type: string
-                enum: [system, user, assistant]
+                enum: [system, developer, user, assistant, tool]
               content:
+                type: [string, array, 'null']
+                items:
+                  type: object
+              tool_calls:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ToolCall'
+              tool_call_id:
                 type: string
+                description: Для role=tool совпадает с id ожидающего вызова
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/FunctionTool'
+        tool_choice:
+          oneOf:
+            - type: string
+              enum: [auto, none, required]
+            - type: object
+              required: [type, function]
+              properties:
+                type:
+                  const: function
+                function:
+                  type: object
+                  required: [name]
+                  properties:
+                    name:
+                      type: string
+        parallel_tool_calls:
+          type: boolean
+          description: Невыполнимые гарантии провайдера отклоняются с 400
+        stream:
+          type: boolean
+        stream_options:
+          type: object
+          properties:
+            include_usage:
+              type: boolean
+        max_tokens:
+          type: integer
+          minimum: 1
+        temperature:
+          type: number
+    FunctionTool:
+      type: object
+      required: [type, function]
+      properties:
+        type:
+          const: function
+        function:
+          type: object
+          required: [name, parameters]
+          properties:
+            name:
+              type: string
+              pattern: '^[a-zA-Z0-9_-]{1,64}$'
+            description:
+              type: string
+            parameters:
+              type: object
+            strict:
+              type: boolean
+    ToolCall:
+      type: object
+      required: [id, type, function]
+      properties:
+        id:
+          type: string
+        type:
+          const: function
+        function:
+          type: object
+          required: [name, arguments]
+          properties:
+            name:
+              type: string
+            arguments:
+              type: string
+              description: JSON-объект, закодированный строкой
+        extra_content:
+          type: object
+          description: Метаданные провайдера, включая google.thought_signature; сохранять в истории
     ChatCompletionResponse:
       type: object
       required: [id, model, choices]
       properties:
         id:
           type: string
+        object:
+          const: chat.completion
+        created:
+          type: integer
         model:
           type: string
           description: Модель, которая фактически ответила; может отличаться от запрошенной при fallback
@@ -251,6 +344,10 @@ components:
             type: object
             required: [message]
             properties:
+              index:
+                type: integer
+              finish_reason:
+                type: string
               message:
                 type: object
                 required: [role, content]
@@ -258,4 +355,8 @@ components:
                   role:
                     type: string
                   content:
-                    type: string
+                    type: [string, 'null']
+                  tool_calls:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ToolCall'

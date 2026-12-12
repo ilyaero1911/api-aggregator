@@ -16,6 +16,7 @@ type Usage struct {
 // Reply — канонический ответ адаптера.
 type Reply struct {
 	Text, Finish, Reasoning string
+	ToolCalls               []ToolCall
 	Usage                   Usage
 	InRussia                bool
 }
