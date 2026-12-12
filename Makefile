@@ -26,6 +26,7 @@ lint:
 	python3 tools/check_risks.py
 	python3 tools/check_provider_registry.py
 test-go:
+	$(GO) test ./...
 	$(GO) test -race -coverprofile=coverage.out ./...
 test-db:
 	$(PNPM) run test:db

@@ -4,6 +4,20 @@
 
 На 15.10.2026: monorepo Go/Next.js, public/internal OpenAPI3.1, generated Go/TS, канонические JSON Schema, 27 таблиц PostgreSQL с RLS/ledger guards, локальный mock chat/SSE/Responses, Compose для11 сервисов, PRD/ADR/NFR и тестовая стратегия. Gateway/API/billing-worker пока **foundation каркасы**: `/healthz` отвечает, бизнес-методы501. Реальные adapters/auth/payments/интеграция DB в HTTP ещё не реализованы. Старый Python ledger остаётся прототипом в памяти с известными ограничениями.
 
+## Состояние после интеграции main — 13.12.2026
+
+Архитектурный foundation и учебные библиотеки main сохранены вместе. В `gateway/`, `adapters/`, `routing/` и `billing/` находятся HTTP-handler, аутентификация, SSE, маршрутизация и учёт баланса в памяти; это тестируемый прототип. Исполняемые `services/gateway`, `services/api` и `services/billing-worker` остаются foundation-каркасами. Подключение этих библиотек к production-сервисам и PostgreSQL не заявляется.
+
+Канонический целевой контракт — [schema/openapi.yaml](schema/openapi.yaml), источник — `tools/generate-contracts.py`. Контракт прежнего среза main сохранён отдельно: [schema/prototype.openapi.yaml](schema/prototype.openapi.yaml). Различия контрактов не скрываются под одним файлом; перед подключением runtime потребуется conformance-проверка. [Отчёт по ID24_API-20](docs/zadachi/ID24_API-20.md).
+
+Быстрые проверки библиотек без Docker:
+
+```sh
+python3 -m unittest discover -v
+python3 tools/check_risks.py
+go test ./...
+```
+
 ## Быстрый запуск
 
 Требуются Docker Engine с Compose v2.24+ и не менее8GB доступной RAM/достаточно места для образов. Из чистого checkout:
@@ -36,7 +50,7 @@ make bench
 make hooks
 ```
 
-Make gen строит OAS/JSON Schema и генерирует Go модели, TS типы public/control plane. SDK wrappers в packages/sdk/src и apps/web/src/internal-client.ts. Make test: Go race,16 проверок миграций PGlite, compatible SDK HTTP и16 schema cases,5 исходных Python тестов. Make build собирает все Go services и Next production. Бенчмарк Go/Node открывает1000 SSE×3прогона, raw measurements в docs/architecture/benchmarks; это не product SLO.
+Make gen строит OAS/JSON Schema и генерирует Go модели, TS типы public/control plane. SDK wrappers в packages/sdk/src и apps/web/src/internal-client.ts. Make test: Go race,16 проверок миграций PGlite, compatible SDK HTTP и16 schema cases,32 Python-теста текущего среза. Make build собирает все Go services и Next production. Бенчмарк Go/Node открывает1000 SSE×3прогона, raw measurements в docs/architecture/benchmarks; это не product SLO.
 
 Проблемы запуска: конфликт порта → освободить указанный loopback порт/переопределить compose override; недостаток памяти CH/build → увеличить Docker resource limits; первый MinIO build долгий → официальный upstream распространяется из source, версия закреплена; stale node_modules → pnpm install --frozen-lockfile с правильной версиейpnpm. TypeScript5.9.3 намеренно зафиксирован для compiler API генератора. На Windows запускать make/Python/Go из WSL2 с Docker integration; такой onboarding всей команды ещё не подтверждён.
 
@@ -51,6 +65,8 @@ Make gen строит OAS/JSON Schema и генерирует Go модели, T
 | Бренд и регистрационные gate | [Бренд](docs/brand/README.md) |
 |10 внешних каналов, все disabled до договора | [Legal registry](docs/legal/provider-review.md) |
 | Семинары2–6 | [2](docs/seminar-02/README.md), [3](docs/seminar-03/README.md), [4](docs/seminar-04/README.md), [5](docs/seminar-05/README.md), [6](docs/seminar-06/README.md) |
+| Прототип баланса и прайса | [Отчёт](docs/otchet.md), [отчёт за ноябрь](docs/otchet-noyabr.md) |
+| Ошибки, health, breaker, fallback и hold | [Отчёты задач main](docs/zadachi/) |
 
 Семинар7 ожидает задания: [страница «Сферы»334](https://fa.saas.sferaplatform.ru/knowledge/pages?id=334) была пустой при проверке15.10.2026. Не объявляется выполненным.
 
