@@ -4,7 +4,7 @@ ID24_API-24/25. Источник схем — `tools/generate-contracts.py`; и�
 
 ## Поверхность
 
-Base URL `/v1`. Public: POST chat/completions, responses, messages, embeddings, rerank, images/generations, audio/speech, audio/transcriptions; GET models, models/{id}/endpoints, generation, key, credits. Это контракт целевого продукта, **не заявление о реализации 13 методов**. Каркас gateway возвращает 501; mock поддерживает только ограниченные chat/completions и responses для разработки. Responses input/output items не подменяются chat choices.
+Base URL `/v1`. Public: POST chat/completions, responses, messages, embeddings, rerank, images/generations, audio/speech, audio/transcriptions; GET models, models/{id}/endpoints, generation, key, credits. Это контракт целевого продукта, **не заявление о реализации 13 методов**. Каркас gateway по умолчанию возвращает 501. Явный [режим prototype](../gateway-prototype.md) подключает chat/completions, SSE и вспомогательные read-методы библиотечного прототипа; остальные методы сохраняют 501. Mock поддерживает ограниченные chat/completions и responses для разработки. Responses input/output items не подменяются chat choices.
 
 совместимый SDK: заменить baseURL на `http://127.0.0.1:8089/v1` и использовать синтетический apiKey. SDK-тест делает настоящий HTTP round trip chat, SSE и responses к mock. Реальные ключи не нужны. Собственный TS SDK генерируется openapi-typescript + openapi-fetch; Go модели — oapi-codegen. Область совместимости — явно перечисленные схемой поля, а не полный API всех поставщиков.
 

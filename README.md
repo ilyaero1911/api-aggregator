@@ -6,7 +6,7 @@
 
 ## Состояние после интеграции main — 13.12.2026
 
-Архитектурный foundation и учебные библиотеки main сохранены вместе. В `gateway/`, `adapters/`, `routing/` и `billing/` находятся HTTP-handler, аутентификация, SSE, маршрутизация и учёт баланса в памяти; это тестируемый прототип. Исполняемые `services/gateway`, `services/api` и `services/billing-worker` остаются foundation-каркасами. Подключение этих библиотек к production-сервисам и PostgreSQL не заявляется.
+Архитектурный foundation и учебные библиотеки main сохранены вместе. В `gateway/`, `adapters/`, `routing/` и `billing/` находятся HTTP-handler, аутентификация, SSE, маршрутизация и учёт баланса в памяти; это тестируемый прототип. `services/gateway` по умолчанию остаётся foundation-каркасом; явный режим `GATEWAY_MODE=prototype` подключает эти библиотеки к OpenAI-совместимому upstream, по умолчанию локальному mock. [Запуск и границы режима](docs/gateway-prototype.md). `services/api` и `services/billing-worker` остаются каркасами. Production-интеграция PostgreSQL/outbox не заявляется.
 
 Канонический целевой контракт — [schema/openapi.yaml](schema/openapi.yaml), источник — `tools/generate-contracts.py`. Контракт прежнего среза main сохранён отдельно: [schema/prototype.openapi.yaml](schema/prototype.openapi.yaml). Различия контрактов не скрываются под одним файлом; перед подключением runtime потребуется conformance-проверка. [Отчёт по ID24_API-20](docs/zadachi/ID24_API-20.md).
 

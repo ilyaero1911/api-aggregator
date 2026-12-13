@@ -2,7 +2,7 @@
 
 13.12.2026. Исполнитель эпика: Ерофеев Илья Владимирович. Проверены текущий main (`f9c0dcf`) и архитектурный foundation. Открытые дочерние задачи с другим исполнителем в эту работу не входят.
 
-В `gateway/`, `routing/`, `apierr/` и `billing/` есть проверяемый библиотечный HTTP-прототип: auth, chat completions, SSE, каталог, ошибки, лимиты, маршрутизация и баланс в памяти. В `services/gateway` пока запускается foundation devserver с явными 501 для бизнес-маршрутов. Эти два уровня теперь явно разделены в README и документации контрактов.
+В `gateway/`, `routing/`, `apierr/` и `billing/` есть проверяемый библиотечный HTTP-прототип: auth, chat completions, SSE, каталог, ошибки, лимиты, маршрутизация и баланс в памяти. `services/gateway` по умолчанию запускает foundation devserver; новый явный режим prototype подключает data-plane handler (описан ниже). Production-интеграция PostgreSQL/outbox не выполнена.
 
 ## Критерии эпика
 
@@ -62,6 +62,14 @@ Pending-слот Idem принадлежит активному запросу �
 
 ## Интеграция готового tool calling — 13.12.2026
 
-Существующая завершённая ветка `codex/ilya-tool-calling` интегрирована в foundation обычным merge без изменения main. Это интеграционная работа по эпiku ID24_API-46; новые задачи других исполнителей не брались. Сохранены исправления кэша, request fingerprint, конкурентного Ledger и очистки резервов. Tool conversations обходят обычный кэш по правилам уже готовой реализации; текстовые запросы сохраняют канонический кэш.
+Существующая завершённая ветка `codex/ilya-tool-calling` интегрирована в foundation обычным merge без изменения main. Это интеграционная работа по эпику ID24_API-46; новые задачи других исполнителей не брались. Сохранены исправления кэша, request fingerprint, конкурентного Ledger и очистки резервов. Tool conversations обходят обычный кэш по правилам уже готовой реализации; текстовые запросы сохраняют канонический кэш.
+
+## Запускаемый локальный Gateway — 13.12.2026
+
+В `services/gateway` добавлен явный режим `GATEWAY_MODE=prototype`. Он подключает ключ клиента, routing, ChatHTTP, SSE, in-memory Ledger, кэш, Idem и Generations. По умолчанию upstream — локальный mock/chat. Без GATEWAY_API_KEY режим не стартует; URL и credentials upstream задаются процессом, не клиентским HTTP-запросом. По умолчанию bind остаётся loopback. Неподключённые API, management и abuse возвращают 501.
+
+Полный локальный HTTP-путь проверен с отдельным mock upstream: auth останавливает запрос до upstream, JSON и SSE проходят, Idem не делает повторный вызов, cache hit не обращается к upstream, сумма capture сверяется с Ledger. Docker build context дополнен библиотеками, которые теперь импортирует gateway. [Инструкция](../gateway-prototype.md). Баланс и ключи остаются в памяти, перезапуск сбрасывает состояние; режим не закрывает критерий durable usage и не означает production-приёмку.
+
+Собранный процесс проверен официальными OpenAI Python 3.68.0 и JavaScript 7.74.0: JSON/SSE проходят через локальный mock; завершение Gateway по SIGTERM — код 0. Для воспроизведения добавлены optional SDK smoke scripts. `make gen lint test build` проходит; generated схемы не изменились, отчёт миграций обновлён фактическим прогоном. Container smoke JSON/SSE добавлен в local-stack CI и проверяется на новом head.
 
 Целевой generated `schema/openapi.yaml` сохранён; расширенный контракт библиотечного HTTP-прототипа перенесён в `schema/prototype.openapi.yaml`. Теперь код PR #2 включён в ветку PR #1; предыдущие записи о его отдельном состоянии относятся к прежнему срезу. `go test -race ./...` проходит, включая локальные HTTP-проверки адаптеров и tool calling.

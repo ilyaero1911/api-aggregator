@@ -2,7 +2,7 @@
 
 Публичные методы учебного шлюза. Интерактивной песочницы и отдельного сайта документации нет: примеры ниже проверяются тестом на то, что путь есть в коде.
 
-Это API библиотечного прототипа из `gateway/`; его контракт сохранён в [schema/prototype.openapi.yaml](../../schema/prototype.openapi.yaml). Целевой публичный контракт foundation и генератор описаны в [архитектурных контрактах](../architecture/contracts.md). Исполняемые foundation-сервисы пока не подключают этот HTTP-handler.
+Это API библиотечного прототипа из `gateway/`; его контракт сохранён в [schema/prototype.openapi.yaml](../../schema/prototype.openapi.yaml). Целевой публичный контракт foundation и генератор описаны в [архитектурных контрактах](../architecture/contracts.md). `services/gateway` подключает data-plane HTTP-handler в явном [режиме prototype](../gateway-prototype.md); management/abuse и остальные неподключённые маршруты в этом режиме возвращают 501.
 
 ## Аутентификация
 
@@ -36,7 +36,7 @@ Tool calling принимает `tools`, `tool_choice` (`auto`, `none`, `require
 
 Нужны настроенный `Service.Chat` и эндпоинт с `Tools: true`. [Настройка, ограничения провайдеров и проверки клиентов](../zadachi/ID24_API-58.md).
 
-Повтор с тем же `Idempotency-Key` и тем же телом не вызывает провайдера второй раз. Пока первый ещё идёт либо ключ использован для другого тела, возвращается 400 `invalid_request`.
+Для обычного JSON повтор с тем же `Idempotency-Key` и тем же телом не вызывает провайдера второй раз. Пока первый ещё идёт либо ключ использован для другого тела, возвращается 400 `invalid_request`. Законченный SSE не сохраняется для replay.
 
 `model` может быть `@preset/имя` или `auto`. Суффиксы `:free`, `:nitro`, `:floor`, `:online`, `:thinking` меняют выбор эндпоинта. Объект `provider` принимает order, only, ignore, allow_fallbacks, sort, max_price, data_collection, require_parameters, quantizations.
 
