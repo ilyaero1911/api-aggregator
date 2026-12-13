@@ -48,7 +48,7 @@ jobs:
           curl --fail http://127.0.0.1:8089/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"mock/chat","messages":[{"role":"user","content":"synthetic CI"}]}'
       - name: Gateway prototype reaches mock upstream through built container
         run: |
-          docker compose exec -T -d -e GATEWAY_MODE=prototype -e GATEWAY_API_KEY=ci-prototype-key -e GATEWAY_UPSTREAM_URL=http://mock-provider:8089/v1 -e PORT=8083 gateway /app
+          docker compose exec -T -d -e GATEWAY_MODE=prototype -e GATEWAY_API_KEY=ci-prototype-key -e GATEWAY_UPSTREAM_URL=http://mock-provider:8080/v1 -e PORT=8083 gateway /app
           docker compose exec -T gateway sh -c 'for attempt in 1 2 3 4 5 6 7 8 9 10; do wget -q -O /dev/null http://127.0.0.1:8083/readyz && exit 0; sleep 1; done; exit 1'
           docker compose exec -T gateway wget -q -O - --header='Authorization: Bearer ci-prototype-key' --header='Content-Type: application/json' --post-data='{"model":"mock/chat","messages":[{"role":"user","content":"synthetic CI runtime"}]}' http://127.0.0.1:8083/v1/chat/completions | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["choices"][0]["message"]["content"] == "mock response"; assert r["usage"]["total_tokens"] == 2'
           docker compose exec -T gateway wget -q -O - --header='Authorization: Bearer ci-prototype-key' --header='Content-Type: application/json' --post-data='{"model":"mock/chat","stream":true,"messages":[{"role":"user","content":"synthetic CI stream"}]}' http://127.0.0.1:8083/v1/chat/completions | python3 -c 'import sys; r=sys.stdin.read(); assert "mock response" in r; assert "data: [DONE]" in r'
