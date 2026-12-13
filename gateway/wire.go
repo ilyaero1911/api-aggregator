@@ -375,7 +375,7 @@ func (s *Service) picked(model string, body chatRequest, variant string) []routi
 		return nil
 	}
 	need := Need{Variant: variant, Tokens: len(messageText(body.Messages))}
-	if len(body.Tools) > 0 {
+	if body.canonical().NeedsTools() {
 		need.Tools = true
 	}
 	if strings.Contains(messageText(body.Messages), "image_url") {

@@ -16,7 +16,7 @@ func TestResponseCacheSeparatesDifferentRequests(t *testing.T) {
 	for name, changed := range map[string]string{
 		"role":        strings.Replace(base, `"user"`, `"system"`, 1),
 		"temperature": strings.TrimSuffix(base, "}") + `,"temperature":0.7}`,
-		"tools":       strings.TrimSuffix(base, "}") + `,"tools":[{"type":"function","function":{"name":"search"}}]}`,
+		"tools":       strings.TrimSuffix(base, "}") + `,"tools":[{"type":"function","function":{"name":"search","parameters":{"type":"object"}}}]}`,
 		"max_tokens":  strings.TrimSuffix(base, "}") + `,"max_tokens":17}`,
 		"provider":    strings.TrimSuffix(base, "}") + `,"provider":{"only":["backup"]}}`,
 		"variant":     strings.Replace(base, `"gpt"`, `"gpt:floor"`, 1),
@@ -28,6 +28,9 @@ func TestResponseCacheSeparatesDifferentRequests(t *testing.T) {
 				return adapters.Reply{Text: fmt.Sprint(calls)}, nil
 			})
 			svc.Cache = NewResponseCache()
+			svc.Chat = func(ctx context.Context, endpoint routing.Endpoint, request adapters.ChatRequest, _ func(adapters.ChatDelta) error) (adapters.Reply, error) {
+				return svc.Mock(ctx, endpoint, request.Model)
+			}
 			// The fixture endpoints support tools so filtering does not obscure cache isolation.
 			svc.Routes = routing.NewRegistry(routing.Endpoint{ID: "ep", Model: "gpt", Provider: "backup", Status: "up", Tools: true, Weight: 1})
 			svc.Router = routing.NewRouter(svc.Routes, nil)
@@ -36,11 +39,15 @@ func TestResponseCacheSeparatesDifferentRequests(t *testing.T) {
 				if rec.Code != 200 {
 					t.Fatal(rec.Code, rec.Body.String())
 				}
-				if hit := rec.Header().Get("X-Cache") == "hit"; hit != (i == 2) {
+				if hit := rec.Header().Get("X-Cache") == "hit"; hit != (i == 2 && name != "tools") {
 					t.Fatalf("request %d cache hit=%v: %s", i, hit, rec.Body.String())
 				}
 			}
-			if calls != 2 {
+			wantCalls := 2
+			if name == "tools" {
+				wantCalls = 3 // tool conversations intentionally bypass the response cache
+			}
+			if calls != wantCalls {
 				t.Fatal("different request reused cached answer", calls)
 			}
 		})
