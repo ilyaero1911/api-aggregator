@@ -8,10 +8,11 @@ import (
 
 	"github.com/ilyaero1911/api-aggregator/adapters"
 	"github.com/ilyaero1911/api-aggregator/apierr"
+	"github.com/ilyaero1911/api-aggregator/billing"
 	"github.com/ilyaero1911/api-aggregator/routing"
 )
 
-func (s *Service) streamChat(w http.ResponseWriter, r *http.Request, key Key, body chatRequest, gen string, hold int64) {
+func (s *Service) streamChat(w http.ResponseWriter, r *http.Request, key Key, body chatRequest, gen string, hold int64, reservation billing.Reservation) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.deadline(body.Model).Max)
 	defer cancel()
 	ctx = routing.WithPicked(ctx, s.picked(body.Model, body, r.Header.Get("X-Model-Variant")))
@@ -58,15 +59,14 @@ func (s *Service) streamChat(w http.ResponseWriter, r *http.Request, key Key, bo
 	}, &trace)
 	if err != nil {
 		if !wrote {
-			_ = s.Ledger.Release(key.Account, gen)
 			writeErr(w, apierr.As(err))
 			return
 		}
-		_ = s.Ledger.Capture(key.Account, gen, hold)
+		_ = s.settle(r.Context(), key, body, endpoint.Provider, reply, reservation, hold, nil)
 		_ = send(map[string]any{"error": apierr.As(err)})
 		return
 	}
-	if err = s.Ledger.Capture(key.Account, gen, hold); err != nil {
+	if err = s.settle(r.Context(), key, body, endpoint.Provider, reply, reservation, hold, nil); err != nil {
 		if !wrote {
 			writeErr(w, apierr.New(apierr.ProviderError, ""))
 		} else {

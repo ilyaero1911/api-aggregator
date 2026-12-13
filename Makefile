@@ -30,6 +30,7 @@ test-go:
 	$(GO) test -race -coverprofile=coverage.out ./...
 test-db:
 	$(PNPM) run test:db
+	$(NODE) tools/test-pgledger.mjs
 test-sdk:
 	mkdir -p .cache
 	$(GO) build -o .cache/mock-provider ./services/mock-provider

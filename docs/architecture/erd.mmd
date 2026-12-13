@@ -159,3 +159,10 @@ erDiagram
         uuid tenant_id PK
         uuid id PK
     }
+    tenants ||--o{ usage_receipts : scopes
+    usage_receipts {
+        uuid tenant_id PK
+        uuid event_id PK
+        text consumer PK
+        text payload_sha256
+    }

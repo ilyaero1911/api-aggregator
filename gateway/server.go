@@ -159,6 +159,7 @@ type Service struct {
 	Routes      *routing.Registry
 	Router      *routing.Router
 	Ledger      *billing.Ledger
+	Store       billing.DurableStore
 	Hold        int64
 	CallTimeout time.Duration
 	Mock        Mock
@@ -236,6 +237,7 @@ func (s *Service) Handler() http.Handler {
 
 func (s *Service) withMeta(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), requestStartKey{}, s.now()))
 		s.requests.Add(1)
 		id := r.Header.Get("X-Request-Id")
 		if id == "" {
@@ -261,10 +263,18 @@ func (s *Service) withMeta(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Service) ready(w http.ResponseWriter, _ *http.Request) {
+func (s *Service) ready(w http.ResponseWriter, r *http.Request) {
 	if s.Routes == nil {
 		writeErr(w, apierr.New(apierr.NoAvailableProvider, "каталог не готов"))
 		return
+	}
+	if health, ok := s.Store.(interface{ Ready(context.Context) error }); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if health.Ready(ctx) != nil {
+			writeErr(w, apierr.New(apierr.NoAvailableProvider, "учёт недоступен"))
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
@@ -386,7 +396,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		gen = randID()
 	}
 	idemKey := r.Header.Get("Idempotency-Key")
-	if s.Idem != nil && idemKey != "" {
+	if s.Store == nil && s.Idem != nil && idemKey != "" {
 		cached, cachedGen, replay, conflict := s.Idem.BeginRequest(key.Account, idemKey, cacheKey, body.Stream, s.now())
 		if conflict {
 			writeErr(w, apierr.New(apierr.InvalidRequest, "ключ идемпотентности занят или использован для другого запроса"))
@@ -412,17 +422,20 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, apierr.New(apierr.ProviderError, "повреждён ответ в кэше"))
 				return
 			}
-			if !s.authorize(w, key.Account, gen, body.Model, 1) {
+			reservation, ok := s.reserve(w, r, key, body, gen, cacheKey, 1)
+			if !ok {
 				return
 			}
-			defer s.Ledger.Release(key.Account, gen)
-			if err := s.Ledger.Capture(key.Account, gen, 1); err != nil {
-				writeErr(w, apierr.New(apierr.ProviderError, ""))
-				return
-			}
+			gen = reservation.Generation
+			defer s.release(r.Context(), key.Account, reservation)
 			out.ID = gen
 			raw, _ := json.Marshal(out)
-			if s.Idem != nil && idemKey != "" {
+			cachedReply := adapters.Reply{Usage: adapters.Usage{Input: out.Usage.PromptTokens, Output: out.Usage.CompletionTokens, CacheRead: out.Usage.CachedTokens, Reasoning: out.Usage.ReasoningTokens}}
+			if err := s.settle(r.Context(), key, body, out.Provider, cachedReply, reservation, 1, raw); err != nil {
+				writeErr(w, apierr.New(apierr.ProviderError, "не удалось сохранить учёт"))
+				return
+			}
+			if s.Store == nil && s.Idem != nil && idemKey != "" {
 				s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
 				idemKey = ""
 			}
@@ -441,25 +454,29 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if hold <= 0 {
 		hold = billing.Kopeck
 	}
-	if !s.authorize(w, key.Account, gen, body.Model, hold) {
+	reservation, ok := s.reserve(w, r, key, body, gen, cacheKey, hold)
+	if !ok {
 		return
 	}
+	gen = reservation.Generation
 	// Captured reservations make Release a no-op; every other exit, including a
 	// provider panic, must return unused funds before the recovery middleware runs.
-	defer s.Ledger.Release(key.Account, gen)
-	if _, ok := s.Ledger.Captured(gen); ok {
-		var replay chatResponse
-		replay.ID = gen
-		replay.Model = body.Model
-		w.Header().Set("X-Generation-Id", gen)
-		writeJSON(w, http.StatusOK, replay)
-		return
+	defer s.release(r.Context(), key.Account, reservation)
+	if s.Store == nil {
+		if _, ok := s.Ledger.Captured(gen); ok {
+			var replay chatResponse
+			replay.ID = gen
+			replay.Model = body.Model
+			w.Header().Set("X-Generation-Id", gen)
+			writeJSON(w, http.StatusOK, replay)
+			return
+		}
 	}
 	if body.Stream {
 		if s.Chat != nil {
-			s.streamChat(w, r, key, body, gen, hold)
+			s.streamChat(w, r, key, body, gen, hold, reservation)
 		} else {
-			s.stream(w, r, key, body, gen, hold)
+			s.stream(w, r, key, body, gen, hold, reservation)
 		}
 		return
 	}
@@ -483,12 +500,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		return s.Mock(ctx, e, body.Model)
 	}, &trace)
 	if callErr != nil {
-		_ = s.Ledger.Release(key.Account, gen)
 		writeErr(w, apierr.As(callErr))
-		return
-	}
-	if err := s.Ledger.Capture(key.Account, gen, hold); err != nil {
-		writeErr(w, apierr.New(apierr.ProviderError, ""))
 		return
 	}
 	var out chatResponse
@@ -520,9 +532,13 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Routing-Provider", endpoint.Provider)
 		w.Header().Set("X-Routing-Reason", trace[len(trace)-1].Reason)
 	}
-	s.remember(key, gen, body.Model, endpoint, reply, len(trace), false)
 	raw, _ := json.Marshal(out)
-	if s.Idem != nil && idemKey != "" {
+	if err := s.settle(r.Context(), key, body, endpoint.Provider, reply, reservation, hold, raw); err != nil {
+		writeErr(w, apierr.New(apierr.ProviderError, "не удалось сохранить учёт"))
+		return
+	}
+	s.remember(key, gen, body.Model, endpoint, reply, len(trace), false)
+	if s.Store == nil && s.Idem != nil && idemKey != "" {
 		s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
 		idemKey = ""
 	}

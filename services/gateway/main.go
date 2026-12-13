@@ -15,7 +15,7 @@ func main() {
 	switch os.Getenv("GATEWAY_MODE") {
 	case "", "foundation":
 		devserver.Run("gateway", "8080")
-	case "prototype":
+	case "prototype", "postgres":
 		runtime, err := gatewayruntime.New(os.Getenv)
 		if err != nil {
 			log.Fatal(err)
@@ -26,6 +26,6 @@ func main() {
 			log.Fatal(err)
 		}
 	default:
-		log.Fatal("GATEWAY_MODE must be foundation or prototype")
+		log.Fatal("GATEWAY_MODE must be foundation, prototype or postgres")
 	}
 }

@@ -1,5 +1,4 @@
-// Package gatewayruntime wires the in-memory Gateway prototype for local use.
-// It does not connect PostgreSQL, a durable outbox, or production credentials.
+// Package gatewayruntime wires local memory or PostgreSQL Gateway settlement.
 package gatewayruntime
 
 import (
@@ -24,6 +23,7 @@ type Runtime struct {
 	Addr    string
 	Service *gateway.Service
 	Handler http.Handler
+	closeDB func() error
 }
 
 // New requires an explicit client key. Upstream is trusted process configuration;
@@ -79,10 +79,24 @@ func New(getenv func(string) string) (*Runtime, error) {
 		mux.Handle(pattern, handler)
 	}
 	mux.Handle("/", devserver.Handler("gateway"))
-	return &Runtime{Addr: net.JoinHostPort(value("BIND_ADDRESS", "127.0.0.1"), value("PORT", "8080")), Service: svc, Handler: mux}, nil
+	runtime := &Runtime{Addr: net.JoinHostPort(value("BIND_ADDRESS", "127.0.0.1"), value("PORT", "8080")), Service: svc, Handler: mux}
+	if value("GATEWAY_MODE", "") == "postgres" {
+		if err := runtime.connectPostgres(getenv, key, model); err != nil {
+			return nil, err
+		}
+	}
+	return runtime, nil
+}
+
+func (r *Runtime) Close() error {
+	if r.closeDB != nil {
+		return r.closeDB()
+	}
+	return nil
 }
 
 func (r *Runtime) Run(ctx context.Context) error {
+	defer r.Close()
 	server := &http.Server{Addr: r.Addr, Handler: r.Handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	stopped := make(chan struct{})

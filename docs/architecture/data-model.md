@@ -1,8 +1,8 @@
 # PostgreSQL: ERD, деньги, изоляция и миграции
 
-ID24_API-26. Актуальные миграции: deploy/migrations/00001_foundation.sql и 00002_ledger_guards.sql и 00003_account_identity.sql. Старая schema/001_init.sql — исторический прототип, одновременно с новым набором не применяется.
+ID24_API-26. Актуальные миграции: deploy/migrations/00001_foundation.sql и 00002_ledger_guards.sql , 00003_account_identity.sql и 00004_gateway_settlement.sql. Старая schema/001_init.sql — исторический прототип, одновременно с новым набором не применяется.
 
-[Полный ERD Mermaid](erd.mmd) и [машинный перечень таблиц](../../schema/foundation-tables.json) включают tenants и 26 tenant-scoped таблиц: users, identities, sessions, organizations, memberships, api_keys, key_limits, wallets, ledger_accounts, generations, ledger_transactions, ledger_entries, holds, payments, invoices, documents, providers, models, model_endpoints, prices, exchange_rates, promo_codes, redemptions, usage_events, audit_log, outbox.
+[Полный ERD Mermaid](erd.mmd) и [машинный перечень таблиц](../../schema/foundation-tables.json) включают tenants и 27 tenant-scoped таблиц: users, identities, sessions, organizations, memberships, api_keys, key_limits, wallets, ledger_accounts, generations, ledger_transactions, ledger_entries, holds, payments, invoices, documents, providers, models, model_endpoints, prices, exchange_rates, promo_codes, redemptions, usage_events, audit_log, outbox, usage_receipts.
 
 ## Инварианты
 

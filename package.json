@@ -10,7 +10,8 @@
     "test:contracts": "node --test tests/contracts.test.mjs"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.5.9",
+    "@electric-sql/pglite": "0.6.3",
+    "@electric-sql/pglite-socket": "0.3.3",
     "@eslint/js": "^10.0.1",
     "@stoplight/spectral-cli": "^6.17.0",
     "ajv": "^8.20.0",

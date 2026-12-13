@@ -26,13 +26,15 @@
     "redemptions",
     "usage_events",
     "audit_log",
-    "outbox"
+    "outbox",
+    "usage_receipts"
   ],
   "append_only": [
     "audit_log",
     "ledger_entries",
     "ledger_transactions",
-    "usage_events"
+    "usage_events",
+    "usage_receipts"
   ],
   "money_unit": "microkopeck",
   "microkopecks_per_rub": 100000000

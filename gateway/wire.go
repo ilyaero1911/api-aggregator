@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ilyaero1911/api-aggregator/adapters"
 	"github.com/ilyaero1911/api-aggregator/apierr"
+	"github.com/ilyaero1911/api-aggregator/billing"
 	"github.com/ilyaero1911/api-aggregator/routing"
 )
 
@@ -314,14 +315,13 @@ func (s *Service) abuse(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "journal": len(s.Abuse.Journal())})
 }
 
-func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body chatRequest, gen string, hold int64) {
+func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body chatRequest, gen string, hold int64, reservation billing.Reservation) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Generation-Id", gen)
 	flusher, _ := w.(http.Flusher)
 	ctx, cancel := context.WithTimeout(r.Context(), s.deadline(body.Model).Max)
 	defer cancel()
 	if s.StreamMock == nil {
-		_ = s.Ledger.Release(key.Account, gen)
 		writeErr(w, apierr.New(apierr.NoAvailableProvider, ""))
 		return
 	}
@@ -346,16 +346,12 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body c
 	if err != nil {
 		fmt.Fprintf(w, "data: {\"error\":{\"code\":%q}}\n\n", apierr.As(err).Code)
 		partial := int64(text.Len())
-		if partial == 0 {
-			_ = s.Ledger.Release(key.Account, gen)
-		} else if partial > hold {
-			_ = s.Ledger.Capture(key.Account, gen, hold)
-		} else {
-			_ = s.Ledger.Capture(key.Account, gen, partial)
+		if partial > 0 {
+			_ = s.settle(r.Context(), key, body, "legacy-mock", reply, reservation, min(partial, hold), nil)
 		}
 		return
 	}
-	if err := s.Ledger.Capture(key.Account, gen, hold); err != nil {
+	if err := s.settle(r.Context(), key, body, "legacy-mock", reply, reservation, hold, nil); err != nil {
 		fmt.Fprintf(w, "data: {\"error\":{\"code\":\"provider_error\"}}\n\n")
 		return
 	}
