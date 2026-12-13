@@ -382,8 +382,8 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 			if !s.authorize(w, key.Account, gen, body.Model, 1) {
 				return
 			}
+			defer s.Ledger.Release(key.Account, gen)
 			if err := s.Ledger.Capture(key.Account, gen, 1); err != nil {
-				_ = s.Ledger.Release(key.Account, gen)
 				writeErr(w, apierr.New(apierr.ProviderError, ""))
 				return
 			}
@@ -411,6 +411,9 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, key.Account, gen, body.Model, hold) {
 		return
 	}
+	// Captured reservations make Release a no-op; every other exit, including a
+	// provider panic, must return unused funds before the recovery middleware runs.
+	defer s.Ledger.Release(key.Account, gen)
 	if _, ok := s.Ledger.Captured(gen); ok {
 		var replay chatResponse
 		replay.ID = gen

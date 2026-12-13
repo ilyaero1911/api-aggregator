@@ -44,7 +44,9 @@ func (d *Idem) BeginRequest(account, key, request string, stream bool, now time.
 	defer d.mu.Unlock()
 	id := [2]string{account, key}
 	slot := d.items[id]
-	if slot != nil && now.Before(slot.until) {
+	// An active request owns its reservation until Finish/Abort. Expiring a
+	// pending slot would let its late completion overwrite a newer request.
+	if slot != nil && (slot.pending || now.Before(slot.until)) {
 		if slot.pending || slot.stream != stream || slot.request != request {
 			return nil, "", false, true
 		}
