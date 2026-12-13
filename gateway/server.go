@@ -342,12 +342,13 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	idemKey := r.Header.Get("Idempotency-Key")
 	if s.Idem != nil && idemKey != "" {
-		cached, _, replay, conflict := s.Idem.Begin(key.Account, idemKey, body.Stream, s.now())
+		cached, cachedGen, replay, conflict := s.Idem.Begin(key.Account, idemKey, body.Stream, s.now())
 		if conflict {
 			writeErr(w, apierr.New(apierr.InvalidRequest, "запрос с этим ключом ещё выполняется"))
 			return
 		}
 		if replay {
+			w.Header().Set("X-Generation-Id", cachedGen)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(cached)
@@ -362,12 +363,33 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if s.Cache != nil && !body.Stream && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
 		cacheKey := CacheKey(key.Account, body.Model, 0, messageText(body.Messages))
 		if hit, ok := s.Cache.Get(cacheKey, s.now()); ok {
-			_ = s.Ledger.Authorize(key.Account, gen, body.Model, 1, s.now())
-			_ = s.Ledger.Capture(key.Account, gen, 1)
+			var out chatResponse
+			if err := json.Unmarshal(hit, &out); err != nil {
+				writeErr(w, apierr.New(apierr.ProviderError, "повреждён ответ в кэше"))
+				return
+			}
+			if !s.authorize(w, key.Account, gen, body.Model, 1) {
+				return
+			}
+			if err := s.Ledger.Capture(key.Account, gen, 1); err != nil {
+				_ = s.Ledger.Release(key.Account, gen)
+				writeErr(w, apierr.New(apierr.ProviderError, ""))
+				return
+			}
+			out.ID = gen
+			raw, _ := json.Marshal(out)
+			if s.Idem != nil && idemKey != "" {
+				s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
+				idemKey = ""
+			}
+			s.remember(key, gen, body.Model, routing.Endpoint{Provider: out.Provider}, adapters.Reply{
+				Usage: adapters.Usage{Output: out.Usage.CompletionTokens},
+			}, 0, true)
 			w.Header().Set("X-Cache", "hit")
+			w.Header().Set("X-Generation-Id", gen)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(hit)
+			_, _ = w.Write(raw)
 			return
 		}
 	}
@@ -375,12 +397,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if hold <= 0 {
 		hold = billing.Kopeck
 	}
-	if err := s.Ledger.Authorize(key.Account, gen, body.Model, hold, s.now()); err != nil {
-		if errors.Is(err, billing.ErrFunds) {
-			writeErr(w, apierr.New(apierr.InsufficientBalance, ""))
-			return
-		}
-		writeErr(w, apierr.New(apierr.InvalidRequest, err.Error()))
+	if !s.authorize(w, key.Account, gen, body.Model, hold) {
 		return
 	}
 	if _, ok := s.Ledger.Captured(gen); ok {
@@ -450,6 +467,18 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func (s *Service) authorize(w http.ResponseWriter, account, gen, model string, amount int64) bool {
+	if err := s.Ledger.Authorize(account, gen, model, amount, s.now()); err != nil {
+		if errors.Is(err, billing.ErrFunds) {
+			writeErr(w, apierr.New(apierr.InsufficientBalance, ""))
+		} else {
+			writeErr(w, apierr.New(apierr.InvalidRequest, err.Error()))
+		}
+		return false
+	}
+	return true
 }
 
 func (s *Service) endpoints(w http.ResponseWriter, r *http.Request) {

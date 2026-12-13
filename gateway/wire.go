@@ -368,9 +368,6 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body c
 		flusher.Flush()
 	}
 	s.remember(key, gen, body.Model, routing.Endpoint{}, reply, 1, false)
-	if s.Fair != nil {
-		s.Fair.Release(key.Account)
-	}
 }
 
 func (s *Service) picked(model string, body chatRequest, variant string) []routing.Endpoint {
