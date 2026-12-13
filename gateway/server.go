@@ -321,9 +321,20 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body chatRequest
+	var input map[string]any
 	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&body); err != nil {
+	dec.UseNumber()
+	if err := dec.Decode(&input); err != nil {
 		writeErr(w, apierr.New(apierr.InvalidRequest, "тело не JSON"))
+		return
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		writeErr(w, apierr.New(apierr.InvalidRequest, "ожидается один JSON-объект"))
+		return
+	}
+	rawInput, _ := json.Marshal(input)
+	if err := json.Unmarshal(rawInput, &body); err != nil {
+		writeErr(w, apierr.New(apierr.InvalidRequest, "неверный тип параметра запроса"))
 		return
 	}
 	if body.Model == "" || len(body.Messages) == 0 {
@@ -336,15 +347,16 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if s.Fair != nil {
 		defer s.Fair.Release(key.Account)
 	}
+	cacheKey := requestKey(key.Account, input, body, r.Header.Get("X-Model-Variant"))
 	gen := r.Header.Get("X-Generation-Id")
 	if gen == "" {
 		gen = randID()
 	}
 	idemKey := r.Header.Get("Idempotency-Key")
 	if s.Idem != nil && idemKey != "" {
-		cached, cachedGen, replay, conflict := s.Idem.Begin(key.Account, idemKey, body.Stream, s.now())
+		cached, cachedGen, replay, conflict := s.Idem.BeginRequest(key.Account, idemKey, cacheKey, body.Stream, s.now())
 		if conflict {
-			writeErr(w, apierr.New(apierr.InvalidRequest, "запрос с этим ключом ещё выполняется"))
+			writeErr(w, apierr.New(apierr.InvalidRequest, "ключ идемпотентности занят или использован для другого запроса"))
 			return
 		}
 		if replay {
@@ -361,7 +373,6 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	if s.Cache != nil && !body.Stream && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
-		cacheKey := CacheKey(key.Account, body.Model, 0, messageText(body.Messages))
 		if hit, ok := s.Cache.Get(cacheKey, s.now()); ok {
 			var out chatResponse
 			if err := json.Unmarshal(hit, &out); err != nil {
@@ -462,7 +473,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		idemKey = ""
 	}
 	if s.Cache != nil && !body.Stream && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
-		s.Cache.Put(CacheKey(key.Account, body.Model, 0, messageText(body.Messages)), raw, time.Hour, s.now())
+		s.Cache.Put(cacheKey, raw, time.Hour, s.now())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

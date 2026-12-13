@@ -7,7 +7,6 @@ import (
 	"github.com/ilyaero1911/api-aggregator/routing"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestStreamBypassesOrdinaryResponseCache(t *testing.T) {
@@ -34,8 +33,8 @@ func TestStreamBypassesOrdinaryResponseCache(t *testing.T) {
 		t.Fatal("cache intercepted stream", streamed)
 	}
 	// The ordinary cache must still be usable after streaming.
-	if _, ok := svc.Cache.Get(CacheKey("acc", "gpt", 0, messageText([]chatMessage{{Role: "user", Content: json.RawMessage(`"hello"`)}})), time.Now()); !ok {
-		t.Fatal("ordinary cache lost")
+	if rec := call(svc, "POST", "/v1/chat/completions", "secret", "plain-after-stream", ordinary); rec.Code != 200 || rec.Header().Get("X-Cache") != "hit" {
+		t.Fatal("ordinary cache lost", rec.Code, rec.Body.String())
 	}
 }
 
