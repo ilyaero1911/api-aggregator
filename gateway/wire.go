@@ -331,7 +331,13 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body c
 			return ctx.Err()
 		}
 		text.WriteString(delta)
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", delta)
+		raw, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": delta}}}})
+		if err != nil {
+			return err
+		}
+		if _, err = fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+			return err
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}

@@ -359,7 +359,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	if s.Cache != nil && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
+	if s.Cache != nil && !body.Stream && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
 		cacheKey := CacheKey(key.Account, body.Model, 0, messageText(body.Messages))
 		if hit, ok := s.Cache.Get(cacheKey, s.now()); ok {
 			_ = s.Ledger.Authorize(key.Account, gen, body.Model, 1, s.now())
@@ -444,7 +444,7 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
 		idemKey = ""
 	}
-	if s.Cache != nil && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
+	if s.Cache != nil && !body.Stream && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
 		s.Cache.Put(CacheKey(key.Account, body.Model, 0, messageText(body.Messages)), raw, time.Hour, s.now())
 	}
 	w.Header().Set("Content-Type", "application/json")
