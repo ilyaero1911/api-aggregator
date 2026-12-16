@@ -159,28 +159,32 @@ type Service struct {
 	Routes      *routing.Registry
 	Router      *routing.Router
 	Ledger      *billing.Ledger
+	Store       billing.DurableStore
 	Hold        int64
 	CallTimeout time.Duration
 	Mock        Mock
-	BodyLimit   int64
-	Now         func() time.Time
-	Vault       *Vault
-	Limiter     *Limiter
-	Fair        *Fair
-	Free        *FreeQuota
-	Tiers       map[string]Tier
-	Flags       *Flags
-	Presets     *Presets
-	Catalog     *Catalog
-	Idem        *Idem
-	Cache       *ResponseCache
-	Gens        *Generations
-	Abuse       *Abuse
-	Policies    map[string]OrgPolicy
-	Moderator   func(string) (bool, string)
-	StreamMock  func(ctx context.Context, model string, emit func(string) error) (adapters.Reply, error)
-	Deadlines   map[string]ModelDeadline
-	requests    atomic.Int64
+	// Chat receives the complete canonical request; unlike legacy Mock it can
+	// translate tool definitions/history and stream argument deltas.
+	Chat       func(context.Context, routing.Endpoint, adapters.ChatRequest, func(adapters.ChatDelta) error) (adapters.Reply, error)
+	BodyLimit  int64
+	Now        func() time.Time
+	Vault      *Vault
+	Limiter    *Limiter
+	Fair       *Fair
+	Free       *FreeQuota
+	Tiers      map[string]Tier
+	Flags      *Flags
+	Presets    *Presets
+	Catalog    *Catalog
+	Idem       *Idem
+	Cache      *ResponseCache
+	Gens       *Generations
+	Abuse      *Abuse
+	Policies   map[string]OrgPolicy
+	Moderator  func(string) (bool, string)
+	StreamMock func(ctx context.Context, model string, emit func(string) error) (adapters.Reply, error)
+	Deadlines  map[string]ModelDeadline
+	requests   atomic.Int64
 }
 
 // ModelDeadline — таймауты одной модели.
@@ -233,6 +237,7 @@ func (s *Service) Handler() http.Handler {
 
 func (s *Service) withMeta(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(context.WithValue(r.Context(), requestStartKey{}, s.now()))
 		s.requests.Add(1)
 		id := r.Header.Get("X-Request-Id")
 		if id == "" {
@@ -258,10 +263,18 @@ func (s *Service) withMeta(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Service) ready(w http.ResponseWriter, _ *http.Request) {
+func (s *Service) ready(w http.ResponseWriter, r *http.Request) {
 	if s.Routes == nil {
 		writeErr(w, apierr.New(apierr.NoAvailableProvider, "каталог не готов"))
 		return
+	}
+	if health, ok := s.Store.(interface{ Ready(context.Context) error }); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if health.Ready(ctx) != nil {
+			writeErr(w, apierr.New(apierr.NoAvailableProvider, "учёт недоступен"))
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
@@ -278,40 +291,55 @@ func (s *Service) metrics(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, "gateway_catalog_version "+strconv.Itoa(version)+"\n")
 }
 
-type chatMessage struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
-}
+type chatMessage = adapters.Message
 
 type chatRequest struct {
-	Model       string          `json:"model"`
-	Messages    []chatMessage   `json:"messages"`
-	Preset      string          `json:"preset"`
-	Stream      bool            `json:"stream"`
-	Temperature *float64        `json:"temperature"`
-	Cache       bool            `json:"cache"`
-	Tools       json.RawMessage `json:"tools"`
-	Models      []string        `json:"models"`
-	Provider    *Prefs          `json:"provider"`
-	StreamUsage bool            `json:"-"`
+	Model             string          `json:"model"`
+	Messages          []chatMessage   `json:"messages"`
+	Preset            string          `json:"preset"`
+	Stream            bool            `json:"stream"`
+	Temperature       *float64        `json:"temperature"`
+	Cache             bool            `json:"cache"`
+	Tools             []adapters.Tool `json:"tools"`
+	ToolChoice        json.RawMessage `json:"tool_choice"`
+	ParallelToolCalls *bool           `json:"parallel_tool_calls"`
+	MaxTokens         int             `json:"max_tokens"`
+	StreamOptions     struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
+	Models      []string `json:"models"`
+	Provider    *Prefs   `json:"provider"`
+	StreamUsage bool     `json:"-"`
 }
 
 type chatResponse struct {
-	ID       string `json:"id"`
-	Model    string `json:"model"`
-	Provider string `json:"provider"`
-	Choices  []struct {
-		Message struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-	Usage struct {
+	ID       string       `json:"id"`
+	Object   string       `json:"object"`
+	Created  int64        `json:"created"`
+	Model    string       `json:"model"`
+	Provider string       `json:"provider"`
+	Choices  []chatChoice `json:"choices"`
+	Usage    struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
 		CachedTokens     int64 `json:"cached_tokens"`
 		ReasoningTokens  int64 `json:"reasoning_tokens"`
+		TotalTokens      int64 `json:"total_tokens"`
 	} `json:"usage"`
+}
+
+type chatChoice struct {
+	Index        int    `json:"index"`
+	FinishReason string `json:"finish_reason"`
+	Message      struct {
+		Role      string              `json:"role"`
+		Content   any                 `json:"content"`
+		ToolCalls []adapters.ToolCall `json:"tool_calls,omitempty"`
+	} `json:"message"`
+}
+
+func (body chatRequest) canonical() adapters.ChatRequest {
+	return adapters.ChatRequest{Model: body.Model, Messages: body.Messages, Tools: body.Tools, ToolChoice: body.ToolChoice, ParallelToolCalls: body.ParallelToolCalls, Temperature: body.Temperature, MaxTokens: body.MaxTokens, Stream: body.Stream}
 }
 
 func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
@@ -321,13 +349,28 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body chatRequest
+	var input map[string]any
 	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&body); err != nil {
+	dec.UseNumber()
+	if err := dec.Decode(&input); err != nil {
 		writeErr(w, apierr.New(apierr.InvalidRequest, "тело не JSON"))
+		return
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		writeErr(w, apierr.New(apierr.InvalidRequest, "ожидается один JSON-объект"))
+		return
+	}
+	rawInput, _ := json.Marshal(input)
+	if err := json.Unmarshal(rawInput, &body); err != nil {
+		writeErr(w, apierr.New(apierr.InvalidRequest, "неверный тип параметра запроса"))
 		return
 	}
 	if body.Model == "" || len(body.Messages) == 0 {
 		writeErr(w, apierr.New(apierr.InvalidRequest, "нужны model и messages").WithParam("model"))
+		return
+	}
+	if err := body.canonical().Validate(); err != nil {
+		writeErr(w, apierr.As(err))
 		return
 	}
 	if stop := s.guardChat(w, r, key, &body); stop {
@@ -336,18 +379,31 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if s.Fair != nil {
 		defer s.Fair.Release(key.Account)
 	}
+	cacheKey := requestKey(key.Account, input, body, r.Header.Get("X-Model-Variant"))
+	if body.canonical().NeedsTools() {
+		if s.Routes != nil && s.Routes.Has(body.Model) && len(s.picked(body.Model, body, r.Header.Get("X-Model-Variant"))) == 0 {
+			writeErr(w, apierr.New(apierr.InvalidRequest, "у модели нет подходящего эндпоинта с поддержкой tools").WithParam("tools"))
+			return
+		}
+		if s.Chat == nil {
+			writeErr(w, apierr.New(apierr.NoAvailableProvider, "адаптер tool calling не настроен"))
+			return
+		}
+	}
+	cacheable := !body.Stream && !body.canonical().NeedsTools() && (body.Cache || (body.Temperature != nil && *body.Temperature == 0))
 	gen := r.Header.Get("X-Generation-Id")
 	if gen == "" {
 		gen = randID()
 	}
 	idemKey := r.Header.Get("Idempotency-Key")
-	if s.Idem != nil && idemKey != "" {
-		cached, _, replay, conflict := s.Idem.Begin(key.Account, idemKey, body.Stream, s.now())
+	if s.Store == nil && s.Idem != nil && idemKey != "" {
+		cached, cachedGen, replay, conflict := s.Idem.BeginRequest(key.Account, idemKey, cacheKey, body.Stream, s.now())
 		if conflict {
-			writeErr(w, apierr.New(apierr.InvalidRequest, "запрос с этим ключом ещё выполняется"))
+			writeErr(w, apierr.New(apierr.InvalidRequest, "ключ идемпотентности занят или использован для другого запроса"))
 			return
 		}
 		if replay {
+			w.Header().Set("X-Generation-Id", cachedGen)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(cached)
@@ -359,15 +415,38 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	if s.Cache != nil && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
-		cacheKey := CacheKey(key.Account, body.Model, 0, messageText(body.Messages))
+	if s.Cache != nil && cacheable {
 		if hit, ok := s.Cache.Get(cacheKey, s.now()); ok {
-			_ = s.Ledger.Authorize(key.Account, gen, body.Model, 1, s.now())
-			_ = s.Ledger.Capture(key.Account, gen, 1)
+			var out chatResponse
+			if err := json.Unmarshal(hit, &out); err != nil {
+				writeErr(w, apierr.New(apierr.ProviderError, "повреждён ответ в кэше"))
+				return
+			}
+			reservation, ok := s.reserve(w, r, key, body, gen, cacheKey, 1)
+			if !ok {
+				return
+			}
+			gen = reservation.Generation
+			defer s.release(r.Context(), key.Account, reservation)
+			out.ID = gen
+			raw, _ := json.Marshal(out)
+			cachedReply := adapters.Reply{Usage: adapters.Usage{Input: out.Usage.PromptTokens, Output: out.Usage.CompletionTokens, CacheRead: out.Usage.CachedTokens, Reasoning: out.Usage.ReasoningTokens}}
+			if err := s.settle(r.Context(), key, body, out.Provider, cachedReply, reservation, 1, raw); err != nil {
+				writeErr(w, apierr.New(apierr.ProviderError, "не удалось сохранить учёт"))
+				return
+			}
+			if s.Store == nil && s.Idem != nil && idemKey != "" {
+				s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
+				idemKey = ""
+			}
+			s.remember(key, gen, body.Model, routing.Endpoint{Provider: out.Provider}, adapters.Reply{
+				Usage: adapters.Usage{Output: out.Usage.CompletionTokens},
+			}, 0, true)
 			w.Header().Set("X-Cache", "hit")
+			w.Header().Set("X-Generation-Id", gen)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(hit)
+			_, _ = w.Write(raw)
 			return
 		}
 	}
@@ -375,24 +454,30 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	if hold <= 0 {
 		hold = billing.Kopeck
 	}
-	if err := s.Ledger.Authorize(key.Account, gen, body.Model, hold, s.now()); err != nil {
-		if errors.Is(err, billing.ErrFunds) {
-			writeErr(w, apierr.New(apierr.InsufficientBalance, ""))
+	reservation, ok := s.reserve(w, r, key, body, gen, cacheKey, hold)
+	if !ok {
+		return
+	}
+	gen = reservation.Generation
+	// Captured reservations make Release a no-op; every other exit, including a
+	// provider panic, must return unused funds before the recovery middleware runs.
+	defer s.release(r.Context(), key.Account, reservation)
+	if s.Store == nil {
+		if _, ok := s.Ledger.Captured(gen); ok {
+			var replay chatResponse
+			replay.ID = gen
+			replay.Model = body.Model
+			w.Header().Set("X-Generation-Id", gen)
+			writeJSON(w, http.StatusOK, replay)
 			return
 		}
-		writeErr(w, apierr.New(apierr.InvalidRequest, err.Error()))
-		return
-	}
-	if _, ok := s.Ledger.Captured(gen); ok {
-		var replay chatResponse
-		replay.ID = gen
-		replay.Model = body.Model
-		w.Header().Set("X-Generation-Id", gen)
-		writeJSON(w, http.StatusOK, replay)
-		return
 	}
 	if body.Stream {
-		s.stream(w, r, key, body, gen, hold)
+		if s.Chat != nil {
+			s.streamChat(w, r, key, body, gen, hold, reservation)
+		} else {
+			s.stream(w, r, key, body, gen, hold, reservation)
+		}
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.deadline(body.Model).Max)
@@ -402,54 +487,79 @@ func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	var trace []routing.Attempt
 	reply, endpoint, callErr := s.Router.Model(ctx, body.Model, func(ctx context.Context, e routing.Endpoint) (adapters.Reply, error) {
+		if s.Chat != nil {
+			reply, err := s.Chat(ctx, e, body.canonical(), nil)
+			if err == nil {
+				err = body.canonical().ValidateReply(reply)
+			}
+			return reply, err
+		}
 		if s.Mock == nil {
 			return adapters.Reply{}, apierr.New(apierr.NoAvailableProvider, "")
 		}
 		return s.Mock(ctx, e, body.Model)
 	}, &trace)
 	if callErr != nil {
-		_ = s.Ledger.Release(key.Account, gen)
 		writeErr(w, apierr.As(callErr))
-		return
-	}
-	if err := s.Ledger.Capture(key.Account, gen, hold); err != nil {
-		writeErr(w, apierr.New(apierr.ProviderError, ""))
 		return
 	}
 	var out chatResponse
 	out.ID = gen
+	out.Object = "chat.completion"
+	out.Created = s.now().Unix()
 	out.Model = body.Model
 	out.Provider = endpoint.Provider
-	out.Choices = []struct {
-		Message struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-		} `json:"message"`
-	}{{Message: struct {
-		Role    string `json:"role"`
-		Content string `json:"content"`
-	}{Role: "assistant", Content: reply.Text}}}
+	finish := reply.Finish
+	if finish == "" {
+		finish = "stop"
+	}
+	if len(reply.ToolCalls) > 0 {
+		finish = "tool_calls"
+	}
+	out.Choices = []chatChoice{{Index: 0, FinishReason: finish}}
+	out.Choices[0].Message.Role = "assistant"
+	if reply.Text != "" || len(reply.ToolCalls) == 0 {
+		out.Choices[0].Message.Content = reply.Text
+	}
+	out.Choices[0].Message.ToolCalls = reply.ToolCalls
 	out.Usage.PromptTokens = reply.Usage.Input
 	out.Usage.CompletionTokens = reply.Usage.Output
 	out.Usage.CachedTokens = reply.Usage.CacheRead
 	out.Usage.ReasoningTokens = reply.Usage.Reasoning
+	out.Usage.TotalTokens = reply.Usage.Input + reply.Usage.Output
 	w.Header().Set("X-Generation-Id", gen)
 	if len(trace) > 0 {
 		w.Header().Set("X-Routing-Provider", endpoint.Provider)
 		w.Header().Set("X-Routing-Reason", trace[len(trace)-1].Reason)
 	}
-	s.remember(key, gen, body.Model, endpoint, reply, len(trace), false)
 	raw, _ := json.Marshal(out)
-	if s.Idem != nil && idemKey != "" {
+	if err := s.settle(r.Context(), key, body, endpoint.Provider, reply, reservation, hold, raw); err != nil {
+		writeErr(w, apierr.New(apierr.ProviderError, "не удалось сохранить учёт"))
+		return
+	}
+	s.remember(key, gen, body.Model, endpoint, reply, len(trace), false)
+	if s.Store == nil && s.Idem != nil && idemKey != "" {
 		s.Idem.Finish(key.Account, idemKey, gen, raw, s.now())
 		idemKey = ""
 	}
-	if s.Cache != nil && (body.Cache || (body.Temperature != nil && *body.Temperature == 0)) {
-		s.Cache.Put(CacheKey(key.Account, body.Model, 0, messageText(body.Messages)), raw, time.Hour, s.now())
+	if s.Cache != nil && cacheable {
+		s.Cache.Put(cacheKey, raw, time.Hour, s.now())
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
+}
+
+func (s *Service) authorize(w http.ResponseWriter, account, gen, model string, amount int64) bool {
+	if err := s.Ledger.Authorize(account, gen, model, amount, s.now()); err != nil {
+		if errors.Is(err, billing.ErrFunds) {
+			writeErr(w, apierr.New(apierr.InsufficientBalance, ""))
+		} else {
+			writeErr(w, apierr.New(apierr.InvalidRequest, err.Error()))
+		}
+		return false
+	}
+	return true
 }
 
 func (s *Service) endpoints(w http.ResponseWriter, r *http.Request) {

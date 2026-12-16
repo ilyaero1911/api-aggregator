@@ -1,6 +1,6 @@
 # ID24_API-52 · E04-06: единая модель ошибок
 
-Код: [apierr/apierr.go](../../apierr/apierr.go), маппинг провайдеров: [adapters/errors.go](../../adapters/errors.go), контракт: `ErrorResponse` в [schema/openapi.yaml](../../schema/openapi.yaml).
+Код: [apierr/apierr.go](../../apierr/apierr.go), маппинг провайдеров: [adapters/errors.go](../../adapters/errors.go), контракт прототипа: `ErrorResponse` в [schema/prototype.openapi.yaml](../../schema/prototype.openapi.yaml). Целевой API foundation описан отдельно в [schema/openapi.yaml](../../schema/openapi.yaml).
 
 Любая ошибка шлюза отдаётся клиенту так:
 

@@ -41,7 +41,9 @@ func (l *Ledger) Redeem(p *Promo, account string, topup int64, isNew bool, now t
 		return err
 	}
 	p.Used++
+	l.mu.Lock()
 	l.audit = append(l.audit, "promo "+p.Code)
+	l.mu.Unlock()
 	return nil
 }
 

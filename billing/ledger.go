@@ -1,6 +1,9 @@
 package billing
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 type line struct {
 	Txn     int64
@@ -16,6 +19,11 @@ type hold struct {
 	Bonus, Pack, Wallet int64
 }
 
+type capture struct {
+	Account string
+	Amount  int64
+}
+
 type pendingAdj struct {
 	Account string
 	Amount  int64
@@ -24,12 +32,14 @@ type pendingAdj struct {
 }
 
 // Ledger — счета кошелька, бонуса и пакета. Сумма проводок каждой операции равна нулю.
+// Чтения и операции синхронизированы; AdjustLimit настраивается до начала обработки запросов.
 type Ledger struct {
+	mu          sync.RWMutex
 	bal         map[string]int64
 	lines       []line
 	seq         int64
 	holds       map[string]hold
-	captured    map[string]int64
+	captured    map[string]capture
 	payments    map[string]int64
 	audit       []string
 	pending     map[string]pendingAdj
@@ -42,7 +52,7 @@ func NewLedger() *Ledger {
 	return &Ledger{
 		bal:         map[string]int64{},
 		holds:       map[string]hold{},
-		captured:    map[string]int64{},
+		captured:    map[string]capture{},
 		payments:    map[string]int64{},
 		pending:     map[string]pendingAdj{},
 		bonusUntil:  map[string]time.Time{},
@@ -76,6 +86,8 @@ func (l *Ledger) post(kind, ref, reason string, acc []string, amt []int64) error
 }
 
 func (l *Ledger) Balanced() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	sum := int64(0)
 	for _, ln := range l.lines {
 		sum += ln.Amount
@@ -83,13 +95,29 @@ func (l *Ledger) Balanced() bool {
 	return sum == 0
 }
 
-func (l *Ledger) Wallet(account string) int64  { return l.bal["wallet:"+account] }
-func (l *Ledger) Bonus(account string) int64   { return l.bal["bonus:"+account] }
-func (l *Ledger) Package(account string) int64 { return l.bal["package:"+account] }
-func (l *Ledger) Revenue() int64               { return l.bal["revenue"] }
-func (l *Ledger) Audit() []string              { return append([]string(nil), l.audit...) }
+func (l *Ledger) balance(kind, account string) int64 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.bal[kind+account]
+}
+
+func (l *Ledger) Wallet(account string) int64  { return l.balance("wallet:", account) }
+func (l *Ledger) Bonus(account string) int64   { return l.balance("bonus:", account) }
+func (l *Ledger) Package(account string) int64 { return l.balance("package:", account) }
+func (l *Ledger) Revenue() int64               { return l.balance("revenue", "") }
+func (l *Ledger) Audit() []string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return append([]string(nil), l.audit...)
+}
 
 func (l *Ledger) Deposit(account string, amount int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.deposit(account, amount)
+}
+
+func (l *Ledger) deposit(account string, amount int64) error {
 	if amount <= 0 {
 		return ErrAmount
 	}
@@ -97,6 +125,8 @@ func (l *Ledger) Deposit(account string, amount int64) error {
 }
 
 func (l *Ledger) CreditBonus(account string, amount int64, until time.Time, blocked []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if amount <= 0 {
 		return ErrAmount
 	}
@@ -121,6 +151,8 @@ func (l *Ledger) CreditBonus(account string, amount int64, until time.Time, bloc
 }
 
 func (l *Ledger) BuyPackage(account string, amount int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if amount <= 0 {
 		return ErrAmount
 	}
@@ -135,15 +167,17 @@ func (l *Ledger) bonusUsable(account, model string, now time.Time) int64 {
 	if l.blocked[account][model] {
 		return 0
 	}
-	return l.Bonus(account)
+	return l.bal["bonus:"+account]
 }
 
 func (l *Ledger) ExpireBonus(account string, now time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	until, ok := l.bonusUntil[account]
 	if !ok || now.Before(until) {
 		return nil
 	}
-	amount := l.Bonus(account)
+	amount := l.bal["bonus:"+account]
 	if amount == 0 {
 		return nil
 	}
@@ -151,21 +185,29 @@ func (l *Ledger) ExpireBonus(account string, now time.Time) error {
 }
 
 func (l *Ledger) Authorize(account, generation, model string, estimate int64, now time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if estimate < 0 {
 		return ErrAmount
 	}
 	if estimate == 0 {
 		return nil
 	}
-	if _, ok := l.captured[generation]; ok {
+	if done, ok := l.captured[generation]; ok {
+		if done.Account != account {
+			return ErrState
+		}
 		return nil
 	}
-	if _, ok := l.holds[generation]; ok {
+	if held, ok := l.holds[generation]; ok {
+		if held.Account != account {
+			return ErrState
+		}
 		return nil
 	}
 	bonus := l.bonusUsable(account, model, now)
-	pack := l.Package(account)
-	wallet := l.Wallet(account)
+	pack := l.bal["package:"+account]
+	wallet := l.bal["wallet:"+account]
 	if bonus+pack+wallet < estimate {
 		return ErrFunds
 	}
@@ -194,21 +236,28 @@ func (l *Ledger) Authorize(account, generation, model string, estimate int64, no
 }
 
 func (l *Ledger) Captured(generation string) (int64, bool) {
-	amount, ok := l.captured[generation]
-	return amount, ok
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	done, ok := l.captured[generation]
+	return done.Amount, ok
 }
 
 func (l *Ledger) Capture(account, generation string, actual int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if actual < 0 {
 		return ErrAmount
 	}
-	if _, ok := l.captured[generation]; ok {
+	if done, ok := l.captured[generation]; ok {
+		if done.Account != account {
+			return ErrState
+		}
 		return nil
 	}
 	h, ok := l.holds[generation]
 	if !ok {
 		if actual == 0 {
-			l.captured[generation] = 0
+			l.captured[generation] = capture{Account: account}
 			return nil
 		}
 		return ErrState
@@ -246,12 +295,17 @@ func (l *Ledger) Capture(account, generation string, actual int64) error {
 		return err
 	}
 	delete(l.holds, generation)
-	l.captured[generation] = actual
+	l.captured[generation] = capture{Account: account, Amount: actual}
 	return nil
 }
 
 func (l *Ledger) Release(account, generation string) error {
-	if _, ok := l.captured[generation]; ok {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if done, ok := l.captured[generation]; ok {
+		if done.Account != account {
+			return ErrState
+		}
 		return nil
 	}
 	h, ok := l.holds[generation]
@@ -279,7 +333,7 @@ func (l *Ledger) applyAdjust(id, account string, amount int64, reason string) er
 	if amount > 0 {
 		return l.post("adjust", id, reason, []string{"funding", "wallet:" + account}, []int64{-amount, amount})
 	}
-	if l.Wallet(account) < -amount {
+	if l.bal["wallet:"+account] < -amount {
 		return ErrFunds
 	}
 	return l.post("adjust", id, reason, []string{"wallet:" + account, "funding"}, []int64{amount, -amount})
@@ -287,6 +341,8 @@ func (l *Ledger) applyAdjust(id, account string, amount int64, reason string) er
 
 // Adjust зачисляет или списывает с причиной. Сумма выше порога ждёт второго человека.
 func (l *Ledger) Adjust(id, account string, amount int64, reason, by string) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if amount == 0 || reason == "" || by == "" {
 		return false, ErrState
 	}
@@ -312,13 +368,15 @@ func (l *Ledger) Adjust(id, account string, amount int64, reason, by string) (bo
 }
 
 func (l *Ledger) CreditPayment(id, account string, amount int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if amount <= 0 {
 		return ErrAmount
 	}
 	if _, ok := l.payments[id]; ok {
 		return nil
 	}
-	if err := l.Deposit(account, amount); err != nil {
+	if err := l.deposit(account, amount); err != nil {
 		return err
 	}
 	l.payments[id] = amount
@@ -327,11 +385,13 @@ func (l *Ledger) CreditPayment(id, account string, amount int64) error {
 }
 
 func (l *Ledger) RefundPayment(id, account string, amount int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	left, ok := l.payments[id]
 	if !ok || amount <= 0 || amount > left {
 		return ErrState
 	}
-	if l.Wallet(account) < amount {
+	if l.bal["wallet:"+account] < amount {
 		return ErrFunds
 	}
 	if err := l.post("refund", id, "возврат", []string{"wallet:" + account, "funding"}, []int64{-amount, amount}); err != nil {

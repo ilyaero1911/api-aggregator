@@ -2,6 +2,8 @@
 
 Публичные методы учебного шлюза. Интерактивной песочницы и отдельного сайта документации нет: примеры ниже проверяются тестом на то, что путь есть в коде.
 
+Это API библиотечного прототипа из `gateway/`; его контракт сохранён в [schema/prototype.openapi.yaml](../../schema/prototype.openapi.yaml). Целевой публичный контракт foundation и генератор описаны в [архитектурных контрактах](../architecture/contracts.md). `services/gateway` подключает data-plane HTTP-handler в явном [режиме prototype](../gateway-prototype.md); management/abuse и остальные неподключённые маршруты в этом режиме возвращают 501.
+
 ## Аутентификация
 
 ```bash
@@ -30,7 +32,11 @@ curl -H "Authorization: Bearer $KEY" "$BASE/v1/models/gpt/endpoints"
 
 Без стрима возвращает один JSON. `stream: true` отдаёт SSE и завершает строкой `data: [DONE]`.
 
-Повтор с тем же `Idempotency-Key` не вызывает провайдера второй раз. Параллельный повтор, пока первый ещё идёт, получает 409.
+Tool calling принимает `tools`, `tool_choice` (`auto`, `none`, `required` или именованную функцию), `parallel_tool_calls` и историю `assistant.tool_calls` / `role: tool`. Аргументы возвращаются строкой JSON; результаты инструмента передаются с исходным `tool_call_id`. Для SSE индексы `delta.tool_calls[].index` сохраняются между фрагментами, финальный `finish_reason` — `tool_calls`. `stream_options.include_usage` включает последний chunk с usage.
+
+Нужны настроенный `Service.Chat` и эндпоинт с `Tools: true`. [Настройка, ограничения провайдеров и проверки клиентов](../zadachi/ID24_API-58.md).
+
+Для обычного JSON повтор с тем же `Idempotency-Key` и тем же телом не вызывает провайдера второй раз. Пока первый ещё идёт либо ключ использован для другого тела, возвращается 400 `invalid_request`. Законченный SSE не сохраняется для replay.
 
 `model` может быть `@preset/имя` или `auto`. Суффиксы `:free`, `:nitro`, `:floor`, `:online`, `:thinking` меняют выбор эндпоинта. Объект `provider` принимает order, only, ignore, allow_fallbacks, sort, max_price, data_collection, require_parameters, quantizations.
 

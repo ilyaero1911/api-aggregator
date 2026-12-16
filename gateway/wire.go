@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ilyaero1911/api-aggregator/adapters"
 	"github.com/ilyaero1911/api-aggregator/apierr"
+	"github.com/ilyaero1911/api-aggregator/billing"
 	"github.com/ilyaero1911/api-aggregator/routing"
 )
 
@@ -314,14 +315,13 @@ func (s *Service) abuse(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "accepted", "journal": len(s.Abuse.Journal())})
 }
 
-func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body chatRequest, gen string, hold int64) {
+func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body chatRequest, gen string, hold int64, reservation billing.Reservation) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Generation-Id", gen)
 	flusher, _ := w.(http.Flusher)
 	ctx, cancel := context.WithTimeout(r.Context(), s.deadline(body.Model).Max)
 	defer cancel()
 	if s.StreamMock == nil {
-		_ = s.Ledger.Release(key.Account, gen)
 		writeErr(w, apierr.New(apierr.NoAvailableProvider, ""))
 		return
 	}
@@ -331,7 +331,13 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body c
 			return ctx.Err()
 		}
 		text.WriteString(delta)
-		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", delta)
+		raw, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": delta}}}})
+		if err != nil {
+			return err
+		}
+		if _, err = fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+			return err
+		}
 		if flusher != nil {
 			flusher.Flush()
 		}
@@ -340,16 +346,12 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body c
 	if err != nil {
 		fmt.Fprintf(w, "data: {\"error\":{\"code\":%q}}\n\n", apierr.As(err).Code)
 		partial := int64(text.Len())
-		if partial == 0 {
-			_ = s.Ledger.Release(key.Account, gen)
-		} else if partial > hold {
-			_ = s.Ledger.Capture(key.Account, gen, hold)
-		} else {
-			_ = s.Ledger.Capture(key.Account, gen, partial)
+		if partial > 0 {
+			_ = s.settle(r.Context(), key, body, "legacy-mock", reply, reservation, min(partial, hold), nil)
 		}
 		return
 	}
-	if err := s.Ledger.Capture(key.Account, gen, hold); err != nil {
+	if err := s.settle(r.Context(), key, body, "legacy-mock", reply, reservation, hold, nil); err != nil {
 		fmt.Fprintf(w, "data: {\"error\":{\"code\":\"provider_error\"}}\n\n")
 		return
 	}
@@ -362,9 +364,6 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request, key Key, body c
 		flusher.Flush()
 	}
 	s.remember(key, gen, body.Model, routing.Endpoint{}, reply, 1, false)
-	if s.Fair != nil {
-		s.Fair.Release(key.Account)
-	}
 }
 
 func (s *Service) picked(model string, body chatRequest, variant string) []routing.Endpoint {
@@ -372,7 +371,7 @@ func (s *Service) picked(model string, body chatRequest, variant string) []routi
 		return nil
 	}
 	need := Need{Variant: variant, Tokens: len(messageText(body.Messages))}
-	if len(body.Tools) > 0 {
+	if body.canonical().NeedsTools() {
 		need.Tools = true
 	}
 	if strings.Contains(messageText(body.Messages), "image_url") {

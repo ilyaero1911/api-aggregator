@@ -1,0 +1,81 @@
+{
+  "checked_at": "2026-12-16T14:06:51.837Z",
+  "engine": "PostgreSQL 19.0 (PGlite 0.6.3) on wasm32-unknown-emscripten, compiled by emcc (Emscripten gcc/clang-like replacement + linker emulating GNU ld) 6.0.13 (e13ee988ce3d87a738dd8f3661d02223308c412a), 32-bit",
+  "harness": "PGlite embedded PostgreSQL (not a Docker integration run)",
+  "migrations": [
+    "00001_foundation.sql",
+    "00002_ledger_guards.sql",
+    "00003_account_identity.sql",
+    "00004_gateway_settlement.sql"
+  ],
+  "results": [
+    {
+      "name": "up migrations apply on a clean PostgreSQL engine",
+      "status": "passed"
+    },
+    {
+      "name": "all required tables are tenant scoped",
+      "status": "passed"
+    },
+    {
+      "name": "architecture ERD matches migrated tables and foreign keys",
+      "status": "passed"
+    },
+    {
+      "name": "deterministic seed applies twice without duplicating money",
+      "status": "passed"
+    },
+    {
+      "name": "seed balance is exactly 100 RUB in microkopecks",
+      "status": "passed"
+    },
+    {
+      "name": "RLS filters rows for a non-owner application role",
+      "status": "passed"
+    },
+    {
+      "name": "cross-tenant references are rejected",
+      "status": "passed"
+    },
+    {
+      "name": "an unbalanced journal rolls back at commit",
+      "status": "passed"
+    },
+    {
+      "name": "an empty journal is rejected",
+      "status": "passed"
+    },
+    {
+      "name": "posted entries cannot be updated",
+      "status": "passed"
+    },
+    {
+      "name": "posted journals cannot receive new entries",
+      "status": "passed"
+    },
+    {
+      "name": "posted account currency cannot change",
+      "status": "passed"
+    },
+    {
+      "name": "posted account cannot move between wallets",
+      "status": "passed"
+    },
+    {
+      "name": "unapproved external provider cannot be enabled",
+      "status": "passed"
+    },
+    {
+      "name": "usage table never stores prompt or completion text",
+      "status": "passed"
+    },
+    {
+      "name": "down migrations remove the project schema",
+      "status": "passed"
+    },
+    {
+      "name": "up migrations reapply after rollback",
+      "status": "passed"
+    }
+  ]
+}
