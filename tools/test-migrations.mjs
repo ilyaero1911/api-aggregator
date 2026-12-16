@@ -59,6 +59,55 @@ try {
     }
   });
   await check(
+    "architecture ERD matches migrated tables and foreign keys",
+    async () => {
+      const diagram = readFileSync("docs/architecture/erd.mmd", "utf8");
+      const entities = [...diagram.matchAll(/^\s+(\w+) \{$/gm)].map(
+        ([, name]) => name,
+      );
+      const edges = [
+        ...diagram.matchAll(
+          /^\s+(\w+) (\|\||\|o)(?:--|\.\.)(o\{|o\|) (\w+) :/gm,
+        ),
+      ].map(
+        ([, parent, toParent, toChild, child]) =>
+          `${parent} ${toParent} ${toChild} ${child}`,
+      );
+      const tables = await db.query(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema='neurogateway'",
+      );
+      assert.deepEqual(
+        entities.sort(),
+        tables.rows.map((row) => row.table_name).sort(),
+      );
+      const keys = await db.query(`
+      SELECT parent.relname AS parent, child.relname AS child,
+        NOT EXISTS (
+          SELECT 1 FROM pg_attribute a
+          WHERE a.attrelid=fk.conrelid AND a.attnum=ANY(fk.conkey) AND NOT a.attnotnull
+        ) AS required,
+        EXISTS (
+          SELECT 1 FROM pg_constraint u
+          WHERE u.conrelid=fk.conrelid AND u.contype IN ('p','u') AND u.conkey <@ fk.conkey
+        ) AS unique_reference
+      FROM pg_constraint fk
+      JOIN pg_class child ON child.oid=fk.conrelid
+      JOIN pg_class parent ON parent.oid=fk.confrelid
+      JOIN pg_namespace n ON n.oid=child.relnamespace
+      WHERE fk.contype='f' AND n.nspname='neurogateway'
+    `);
+      assert.deepEqual(
+        edges.sort(),
+        keys.rows
+          .map(
+            ({ parent, child, required, unique_reference }) =>
+              `${parent} ${required ? "||" : "|o"} ${unique_reference ? "o|" : "o{"} ${child}`,
+          )
+          .sort(),
+      );
+    },
+  );
+  await check(
     "deterministic seed applies twice without duplicating money",
     async () => {
       const seed = readFileSync("deploy/seed.sql", "utf8");

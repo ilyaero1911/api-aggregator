@@ -11,7 +11,7 @@
 | Bun + TS | Не измерялся; нельзя приравнивать к Node | Дополнительная матрица совместимости инструментов | Не подтверждены |
 | Python / FastAPI | Не измерялся; имеющийся Python ledger не HTTP benchmark | Быстрое прототипирование, нужен контроль worker/process модели | В репозитории уже есть Python код, этого недостаточно для оценки всей команды |
 
-Выбран Go для gateway/api/worker, Next.js + React + TypeScript для ЛК. PostgreSQL, Redis, ClickHouse, JetStream и S3 по ADR-002. Текущий server использует net/http: chi и pgx выбраны для следующего шага, зависимости не добавляются без использования. Версии целевых библиотек и инструментов: [library-versions.json](library-versions.json); используемые версии фиксируются go.mod/go.sum и pnpm-lock.yaml. TypeScript 5.9.3 выбран из-за compiler API генератора; TypeScript 7 оказался несовместим с openapi-typescript и typescript-eslint.
+Выбран Go для gateway/api/worker, Next.js + React + TypeScript для ЛК. PostgreSQL, Redis, ClickHouse, JetStream и S3 по ADR-002. HTTP Gateway использует `net/http` и chi. Режим PostgreSQL использует pgx через `database/sql`. Версии целевых библиотек и инструментов: [library-versions.json](library-versions.json); используемые версии фиксируются go.mod/go.sum и pnpm-lock.yaml. TypeScript 5.9.3 выбран из-за compiler API генератора; TypeScript 7 оказался несовместим с openapi-typescript и typescript-eslint.
 
 ## Измерение
 

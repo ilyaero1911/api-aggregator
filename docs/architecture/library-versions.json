@@ -1,11 +1,11 @@
 {
   "github.com/go-chi/chi/v5": {
-    "version": "v5.5.0",
-    "source": "https://pkg.go.dev/github.com/go-chi/chi/v5@v5.5.0"
+    "version": "v5.2.1",
+    "source": "https://pkg.go.dev/github.com/go-chi/chi/v5@v5.2.1"
   },
   "github.com/jackc/pgx/v5": {
-    "version": "v5.11.0",
-    "source": "https://pkg.go.dev/github.com/jackc/pgx/v5@v5.11.0"
+    "version": "v5.13.0",
+    "source": "https://pkg.go.dev/github.com/jackc/pgx/v5@v5.13.0"
   },
   "github.com/redis/go-redis/v9": {
     "version": "v9.23.0",

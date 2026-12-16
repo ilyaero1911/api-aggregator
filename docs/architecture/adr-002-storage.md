@@ -20,7 +20,7 @@
 4. Порядок по одному wallet/generation задаётся aggregate sequence и последовательной обработкой его partition. Порядок разных tenant не нужен. Пропуск sequence отправляется на reconcile.
 5. Backoff 1/5/30/120 секунд, затем до 10 попыток. После MaxDeliver — явный DLQ stream + alert + ручной replay с тем же event_id. Сам по себе advisory JetStream не переносит payload в DLQ: это ответственность relay/оператора.
 
-Это протокол будущего worker; нынешний worker содержит healthz, поэтому нельзя считать отсутствие потерь уже доказанным.
+Режим Gateway с PostgreSQL реализует атомарный capture и outbox, а `pgledger` содержит операции публикации с ожиданием подтверждения и сохранения квитанции потребителя с проекцией в одной транзакции. Локальный backoff операций публикации составляет 1–64 секунды. Сетевой relay, порядок по aggregate sequence, DLQ и ClickHouse consumer относятся к целевому worker.
 
 ## Альтернативы
 
